@@ -801,3 +801,22 @@ class TestGeminiLLMDefaults:
             assert body["model"] == GEMINI_DEFAULT_LLM_MODEL
             assert "seed" not in body
             assert "thinking_budget_tokens" not in body
+
+    def test_deepinfra_endpoint_uses_deepinfra_api_key(self, monkeypatch):
+        from autiobook.config import DEEPINFRA_API_BASE
+        from autiobook.llm import _query_llm_json
+
+        monkeypatch.setenv("DEEPINFRA_API_KEY", "di-test-key")
+        mock_resp = _mock_urlopen('{"result": "ok"}')
+
+        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_url:
+            _query_llm_json(
+                system_prompt="sys",
+                user_prompt="usr",
+                model="deepseek-ai/DeepSeek-V4.1-Flash",
+                api_base=DEEPINFRA_API_BASE,
+            )
+
+            req = mock_url.call_args[0][0]
+            assert req.full_url == f"{DEEPINFRA_API_BASE}/chat/completions"
+            assert req.get_header("Authorization") == "Bearer di-test-key"

@@ -11,6 +11,8 @@ from typing import Any, Callable, List, Optional, TypeVar, cast
 
 from .config import (
     AUDITION_SAMPLE_LINE,
+    DEEPINFRA_API_KEY_ENV,
+    DEEPINFRA_DIALECT_HOSTS,
     DEFAULT_LLM_MODEL,
     DEFAULT_THINKING_BUDGET,
     EMOTION_KEYS,
@@ -270,9 +272,13 @@ def _call_llm(
 
     base = (api_base or GEMINI_OPENAI_BASE).rstrip("/")
     url = f"{base}/chat/completions"
-    is_gemini = (urllib.parse.urlparse(base).hostname or "") in GEMINI_DIALECT_HOSTS
-    if not api_key and is_gemini:
-        api_key = os.getenv(GEMINI_API_KEY_ENV)
+    host = urllib.parse.urlparse(base).hostname or ""
+    is_gemini = host in GEMINI_DIALECT_HOSTS
+    if not api_key:
+        if is_gemini:
+            api_key = os.getenv(GEMINI_API_KEY_ENV)
+        elif host in DEEPINFRA_DIALECT_HOSTS:
+            api_key = os.getenv(DEEPINFRA_API_KEY_ENV)
 
     body: dict[str, Any] = {
         "model": model,
