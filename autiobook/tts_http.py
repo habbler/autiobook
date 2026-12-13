@@ -1031,11 +1031,51 @@ class HTTPTTSEngine:
         wav_bytes = _numpy_to_wav_bytes(audio_data, audio_sr)
 
         if self.dialect == TTS_DIALECT_DEEPINFRA:
-            name = (
+            # chatterbox-turbo requires >= ~5s of reference audio (shorter clips
+            # trigger HTTP 500 inference error) and works best with 6-15s clips.
+            min_samples = int(audio_sr * 6)
+            max_samples = int(audio_sr * 15)
+            clip = audio_data
+            if len(clip) < min_samples and len(clip) > 0:
+                gap = np.zeros(int(audio_sr * 0.25), dtype=clip.dtype)
+                parts = [clip]
+                total = len(clip)
+                while total < min_samples:
+                    parts.extend([gap, clip])
+                    total += len(gap) + len(clip)
+                clip = np.concatenate(parts)
+            if len(clip) > max_samples:
+                clip = clip[:max_samples]
+            wav_bytes = _numpy_to_wav_bytes(clip, audio_sr)
+
+            stem = (
                 Path(audio_path).stem
                 if not audio_path.startswith("<")
                 else "autiobook_clone"
             )
+            import hashlib
+
+            clip_tag = hashlib.sha256(wav_bytes).hexdigest()[:8]
+            name = f"{stem}_{clip_tag}"
+
+            # reuse an already-uploaded voice with the same content-tagged name
+            # so resumed runs do not create duplicate voices on deepinfra.
+            try:
+                existing = _get_json(
+                    f"{DEEPINFRA_VOICES_BASE}/voices", api_key=self.config.api_key
+                )
+                for item in (
+                    existing.get("voices", []) if isinstance(existing, dict) else []
+                ):
+                    if isinstance(item, dict) and item.get("name") == name:
+                        vid = item.get("voice_id") or item.get("id")
+                        if vid:
+                            _voice_cache[cache_key] = str(vid)
+                            print(f"reusing deepinfra voice: {vid} ({name})")
+                            return str(vid)
+            except Exception:
+                pass
+
             try:
                 resp = _post_multipart(
                     f"{DEEPINFRA_VOICES_BASE}/voices/add",

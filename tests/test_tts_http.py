@@ -1691,6 +1691,7 @@ class TestDeepInfraDialect:
         with patch(
             "urllib.request.urlopen",
             side_effect=[
+                _mock_response(json.dumps({"voices": []}).encode()),
                 _mock_response(json.dumps({"voice_id": "di_voice_1"}).encode()),
                 _mock_response(_wav_bytes(0.02)),
                 _mock_response(_wav_bytes(0.02)),
@@ -1699,11 +1700,11 @@ class TestDeepInfraDialect:
             engine.clone_voice("First line.", ref, "ref text")
             engine.clone_voice("Second line.", ref, "ref text")
 
-        assert mock_url.call_count == 3
+        assert mock_url.call_count == 4
         assert (
-            mock_url.call_args_list[0][0][0].full_url
+            mock_url.call_args_list[1][0][0].full_url
             == f"{DEEPINFRA_VOICES_BASE}/voices/add"
         )
-        speech_body = json.loads(mock_url.call_args_list[1][0][0].data)
+        speech_body = json.loads(mock_url.call_args_list[2][0][0].data)
         assert speech_body["voice"] == "di_voice_1"
         _voice_cache.clear()

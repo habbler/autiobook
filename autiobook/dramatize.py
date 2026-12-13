@@ -32,6 +32,7 @@ from .config import (
     RETAINED_SPEAKERS,
     REVIEW_BATCH_SIZE,
     SCRIPT_EXT,
+    TTS_DIALECT_DEEPINFRA,
     TXT_EXT,
     VALIDATION_MAX_RETRIES,
     VOICE_DESIGN_MODEL,
@@ -1586,6 +1587,11 @@ def _perform_pooled(
     from .casting import load_voices
 
     preset_voices = load_voices(voices_dir.parent)
+    if getattr(engine, "dialect", "") == TTS_DIALECT_DEEPINFRA:
+        # deepinfra chatterbox-turbo clones from reference wavs; ignore
+        # audition/voices.json entries (typically gemini voice ids/presets)
+        # when reference clips are present on disk.
+        preset_voices = {}
 
     # load emote state so we can tie each perform chunk to the exact ref
     # wav bytes that produced it: any regeneration of the emote (new seed,
@@ -1674,7 +1680,18 @@ def _perform_pooled(
                 # fall back to audition base if emotion variant missing
                 used_audition_base = False
                 if ref_audio_path and not ref_audio_path.exists() and char_opt:
-                    ref_audio_path = audition_dir / f"{char_opt.name}{WAV_EXT}"
+                    # prefer longer designed preview clips on deepinfra when available
+                    designed_matches = (
+                        sorted((audition_dir / "designed").glob(f"{char_opt.name}__*{WAV_EXT}"))
+                        if getattr(engine, "dialect", "") == TTS_DIALECT_DEEPINFRA
+                        and (audition_dir / "designed").exists()
+                        else []
+                    )
+                    ref_audio_path = (
+                        designed_matches[0]
+                        if designed_matches
+                        else audition_dir / f"{char_opt.name}{WAV_EXT}"
+                    )
                     used_audition_base = True
 
                 # ref_text must match what's spoken in the reference clip, so
