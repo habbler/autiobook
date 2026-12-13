@@ -1762,6 +1762,31 @@ def _perform_pooled(
                 )
         chapter_data.append((wav_path, chapter_tasks))
 
+    on_chapter_assembled = None
+    from .config import EXPORT_DELETE_WAV
+
+    if EXPORT_DELETE_WAV:
+        from .epub import load_metadata
+        from .export import export_audiobook
+
+        workdir = voices_dir.parent
+        meta = load_metadata(workdir)
+        wav_to_idx = {Path(c["filename"]).stem: c["index"] for c in meta["chapters"]}
+
+        def _export_and_clean(ch: Any, keep_hashes: set[str]) -> None:
+            idx = wav_to_idx.get(ch.wav_path.stem)
+            if idx is None:
+                return
+            export_audiobook(
+                workdir,
+                workdir / "export",
+                chapters=[idx],
+                delete_wav=True,
+                keep_segment_hashes=keep_hashes,
+            )
+
+        on_chapter_assembled = _export_and_clean
+
     process_audio_pipeline(
         engine,
         chapter_data,
@@ -1771,6 +1796,7 @@ def _perform_pooled(
         verbose=verbose,
         retake=retake,
         only_hashes=only_hashes,
+        on_chapter_assembled=on_chapter_assembled,
     )
 
 

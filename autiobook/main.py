@@ -14,6 +14,7 @@ from .config import (  # noqa: E402
     DEFAULT_BITRATE,
     DEFAULT_MODEL,
     EPUB3_BITRATE,
+    EXPORT_DELETE_WAV,
     VOICE_DESIGN_MODEL,
 )
 from .epub import ensure_extracted, parse_epub  # noqa: E402
@@ -314,6 +315,7 @@ def cmd_export(args):
         force=args.force,
         m4b=args.m4b,
         accept=getattr(args, "accept", False),
+        delete_wav=getattr(args, "delete_wav", False),
     )
 
     msg = f"export: {new} chapter(s) exported"
@@ -909,6 +911,15 @@ def main():
                         "action": "store_true",
                         "help": "skip re-encoding; mark existing mp3s as fresh "
                         "under current wav/metadata hashes.",
+                    },
+                ),
+                (
+                    ("--delete-wav",),
+                    {
+                        "action": "store_true",
+                        "default": EXPORT_DELETE_WAV,
+                        "help": "delete each chapter wav after successful mp3 export "
+                        "(or set AUTIOBOOK_EXPORT_DELETE_WAV=1)",
                     },
                 ),
             ],

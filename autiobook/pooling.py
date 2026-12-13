@@ -444,6 +444,7 @@ def _try_assemble_ready_chapters(
     chapters: list[ChapterState],
     generated_hashes: set[str],
     resume: ResumeManager | None = None,
+    on_chapter_assembled: Any = None,
 ) -> None:
     """assemble chapters that have all segments ready, in order."""
     for ch in chapters:
@@ -455,7 +456,12 @@ def _try_assemble_ready_chapters(
         if ch.pending_hashes:
             # stop at first incomplete chapter to maintain order
             break
-        _assemble_chapter(ch, resume)
+        if _assemble_chapter(ch, resume) and on_chapter_assembled is not None:
+            keep_hashes: set[str] = set()
+            for other in chapters:
+                if not other.assembled:
+                    keep_hashes.update(other.hashes)
+            on_chapter_assembled(ch, keep_hashes)
 
 
 def _get_voice_key(task: AudioTask) -> tuple:
@@ -520,6 +526,7 @@ def process_audio_pipeline(
     verbose: bool = False,
     retake: bool = False,
     only_hashes: set[str] | None = None,
+    on_chapter_assembled: Any = None,
 ) -> None:
     """unified pipeline for batch processing audio segments and assembling chapters.
 
@@ -600,7 +607,7 @@ def process_audio_pipeline(
 
     if not all_pending_tasks:
         # all segments cached, just assemble
-        _try_assemble_ready_chapters(chapters, set(), resume)
+        _try_assemble_ready_chapters(chapters, set(), resume, on_chapter_assembled)
         return
 
     # group tasks by voice for efficient batching
@@ -637,7 +644,9 @@ def process_audio_pipeline(
                     generated_hashes.add(t.segment_hash)
 
                 # try to assemble any chapters that are now ready
-                _try_assemble_ready_chapters(chapters, generated_hashes, resume)
+                _try_assemble_ready_chapters(
+                    chapters, generated_hashes, resume, on_chapter_assembled
+                )
 
         # process any remaining tasks (for later chapters)
         while any(tasks_by_voice.values()):
@@ -659,8 +668,12 @@ def process_audio_pipeline(
                     )
                     for t in batch:
                         generated_hashes.add(t.segment_hash)
-                    _try_assemble_ready_chapters(chapters, generated_hashes, resume)
+                    _try_assemble_ready_chapters(
+                        chapters, generated_hashes, resume, on_chapter_assembled
+                    )
                     break
 
     # final assembly pass for any remaining chapters
-    _try_assemble_ready_chapters(chapters, generated_hashes, resume)
+    _try_assemble_ready_chapters(
+        chapters, generated_hashes, resume, on_chapter_assembled
+    )

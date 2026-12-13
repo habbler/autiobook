@@ -196,6 +196,11 @@ LEADING_DASH_RE = re.compile(r"^[\s\-\u2010-\u2015\u2212]+")
 
 # mp3 export (64k is standard for 24kHz mono spoken-word audiobooks)
 DEFAULT_BITRATE = "64k"
+EXPORT_DELETE_WAV = os.getenv("AUTIOBOOK_EXPORT_DELETE_WAV", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
 UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 # logging

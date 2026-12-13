@@ -274,6 +274,40 @@ def _book_slug(title: str) -> str:
     return re.sub(r"[\s_]+", "-", s) or "untitled"
 
 
+def _cleanup_chapter_wavs(
+    wav_p: Path,
+    mp3_p: Path,
+    keep_hashes: set[str] | None = None,
+) -> None:
+    """delete a chapter's assembled wav and its segment wavs after mp3 export."""
+    if not (mp3_p.exists() and mp3_p.stat().st_size > 0):
+        return
+
+    removed_segs = 0
+    seg_dir = wav_p.parent / "segments"
+    if seg_dir.is_dir():
+        keep = keep_hashes or set()
+        seen: set[str] = set()
+        for chunk in _load_chunks(wav_p):
+            h = chunk.get("hash")
+            if not h or h in seen or h in keep:
+                continue
+            seen.add(h)
+            seg_path = seg_dir / f"{h}{WAV_EXT}"
+            if seg_path.exists():
+                seg_path.unlink()
+                removed_segs += 1
+
+    if wav_p.exists():
+        wav_p.unlink()
+        if removed_segs:
+            print(f"  removed {wav_p.name} (+ {removed_segs} segment wavs)")
+        else:
+            print(f"  removed {wav_p.name}")
+    elif removed_segs:
+        print(f"  removed {removed_segs} segment wavs for {wav_p.name}")
+
+
 def export_audiobook(
     workdir: Path,
     output_dir: Path,
@@ -282,6 +316,8 @@ def export_audiobook(
     m4b: bool = False,
     chapters: list[int] | None = None,
     accept: bool = False,
+    delete_wav: bool = False,
+    keep_segment_hashes: set[str] | None = None,
 ) -> tuple[int, int]:
     """export all chapters as mp3 files with cover art.
 
@@ -395,6 +431,9 @@ def export_audiobook(
 
     if not stale and not backfill:
         print(f"export: all {len(chapter_paths)} chapter(s) up to date.")
+        if delete_wav:
+            for _, wav_p, mp3_p in chapter_paths:
+                _cleanup_chapter_wavs(wav_p, mp3_p, keep_segment_hashes)
         return 0, skipped
 
     if stale:
@@ -422,6 +461,8 @@ def export_audiobook(
         embed_synced_lyrics(mp3_p, wav_p)
         resume.update(str(mp3_p), h)
         resume.save()
+        if delete_wav:
+            _cleanup_chapter_wavs(wav_p, mp3_p, keep_segment_hashes)
         new += 1
 
     for wav_p, mp3_p in backfill:
@@ -429,5 +470,9 @@ def export_audiobook(
             continue  # just written by the stale loop above
         emit_subtitles_from_timing(wav_p, mp3_p)
         embed_synced_lyrics(mp3_p, wav_p)
+
+    if delete_wav:
+        for _, wav_p, mp3_p in chapter_paths:
+            _cleanup_chapter_wavs(wav_p, mp3_p, keep_segment_hashes)
 
     return new, skipped
