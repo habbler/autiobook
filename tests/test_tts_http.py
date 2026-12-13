@@ -1508,50 +1508,6 @@ class TestGeminiMultiSpeaker:
         ]
         assert "annotations" not in content[1]
 
-    def test_recitation_block_bisects_batch(self):
-        pcm = _pcm_bytes(8)
-        ok_reply = json.dumps(
-            {
-                "steps": [
-                    {
-                        "type": "model_output",
-                        "content": [
-                            {
-                                "type": "audio",
-                                "mime_type": "audio/l16",
-                                "data": base64.b64encode(pcm).decode(),
-                            }
-                        ],
-                    }
-                ]
-            }
-        ).encode()
-        recitation_err = urllib.error.HTTPError(
-            "http://test",
-            400,
-            "Bad Request",
-            {},  # type: ignore[arg-type]
-            io.BytesIO(b'{"error":{"message":"recitation","code":"recitation"}}'),
-        )
-        turns = [
-            {"speaker": "Narrator", "voice": "v1", "text": "Line 1.", "style": ""},
-            {"speaker": "Kylantha", "voice": "v2", "text": "Line 2.", "style": ""},
-        ]
-        engine = _gemini_engine()
-        with patch(
-            "urllib.request.urlopen",
-            side_effect=[
-                recitation_err,
-                _mock_response(ok_reply),
-                _mock_response(ok_reply),
-            ],
-        ) as mock_url:
-            audio, sr = engine.synthesize_multispeaker(turns)
-
-        assert sr == SAMPLE_RATE
-        assert len(audio) == 16
-        assert mock_url.call_count == 3
-
     def test_non_gemini_refuses_multispeaker(self):
         engine = _engine(api_base=OPENROUTER_BASE)
         assert not engine.supports_multi_speaker

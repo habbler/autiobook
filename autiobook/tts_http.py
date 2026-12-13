@@ -860,29 +860,12 @@ class HTTPTTSEngine:
     def synthesize_multispeaker(
         self, turns: list[dict[str, str]]
     ) -> tuple[np.ndarray, int]:
-        """synthesize a chronological sequence of speaker-tagged turns in one call.
-
-        if google's recitation filter blocks a long verbatim batch, bisects the
-        batch recursively and joins the resulting takes so synthesis completes
-        without failing the chapter.
-        """
+        """synthesize a chronological sequence of speaker-tagged turns in one call."""
         self._require_gemini("multi-speaker synthesis")
         if not turns:
             return np.zeros(0, dtype=np.float32), SAMPLE_RATE
         body = self._gemini_multispeaker_body(turns)
-        try:
-            reply = json.loads(_post_json(self._speech_url(), body, **self._auth()))
-        except RuntimeError as e:
-            if "recitation" in str(e).lower() and len(turns) > 1:
-                mid = len(turns) // 2
-                tqdm.write(
-                    f"  gemini recitation filter hit ({len(turns)} turns); "
-                    f"splitting into {mid} + {len(turns) - mid}..."
-                )
-                left, _ = self.synthesize_multispeaker(turns[:mid])
-                right, _ = self.synthesize_multispeaker(turns[mid:])
-                return np.concatenate([left, right]), SAMPLE_RATE
-            raise
+        reply = json.loads(_post_json(self._speech_url(), body, **self._auth()))
         return _decode_audio(_gemini_audio(reply), self.response_format), SAMPLE_RATE
 
     def _synthesize_one(
