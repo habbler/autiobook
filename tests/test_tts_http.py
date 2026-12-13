@@ -1415,3 +1415,199 @@ class TestAdaptivePacer:
 
         assert sleep.call_args_list[0][0][0] == 7.0
         assert _pacer.interval == 7.0
+
+
+class TestGeminiMultiSpeaker:
+    """multi-speaker Interactions API batching and chronological ordering."""
+
+    def test_multispeaker_payload_and_decoding(self):
+        pcm = _pcm_bytes(16)
+        reply = {
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [
+                        {
+                            "type": "audio",
+                            "mime_type": "audio/l16",
+                            "data": base64.b64encode(pcm).decode(),
+                        }
+                    ],
+                }
+            ]
+        }
+        turns = [
+            {
+                "speaker": "Narrator",
+                "voice": "voice_nar",
+                "text": "Kylantha smiled.",
+                "style": "calm",
+            },
+            {
+                "speaker": "Kylantha",
+                "voice": "voice_kyl",
+                "text": "Guess what I have?",
+                "style": "excited",
+            },
+            {
+                "speaker": "Narrator",
+                "voice": "voice_nar",
+                "text": "Saphienne paused.",
+                "style": "",
+            },
+        ]
+        engine = _gemini_engine()
+        with patch(
+            "urllib.request.urlopen",
+            return_value=_mock_response(json.dumps(reply).encode()),
+        ) as mock_url:
+            audio, sr = engine.synthesize_multispeaker(turns)
+
+        assert sr == SAMPLE_RATE
+        assert len(audio) == 16
+        body = json.loads(mock_url.call_args[0][0].data)
+        assert body["generation_config"]["speech_config"] == [
+            {"speaker": "Narrator", "voice": "voice_nar"},
+            {"speaker": "Kylantha", "voice": "voice_kyl"},
+        ]
+        content = body["input"][0]["content"]
+        assert len(content) == 3
+        assert content[0]["annotations"] == [
+            {"type": "speech_metadata", "speaker": "Narrator", "style": "calm"}
+        ]
+        assert content[1]["annotations"] == [
+            {"type": "speech_metadata", "speaker": "Kylantha", "style": "excited"}
+        ]
+        assert content[2]["annotations"] == [
+            {"type": "speech_metadata", "speaker": "Narrator"}
+        ]
+
+    def test_single_speaker_batch_uses_single_speaker_shape(self):
+        """gemini requires 2..10 speakers for multi-speaker mode; 1 speaker omits speaker keys."""
+        engine = _gemini_engine()
+        body = engine._gemini_multispeaker_body(
+            [
+                {
+                    "speaker": "Narrator",
+                    "voice": "voice_nar",
+                    "text": "First paragraph.",
+                    "style": "calm",
+                },
+                {
+                    "speaker": "Narrator",
+                    "voice": "voice_nar",
+                    "text": "Second paragraph.",
+                    "style": "",
+                },
+            ]
+        )
+        assert body["generation_config"]["speech_config"] == [{"voice": "voice_nar"}]
+        content = body["input"][0]["content"]
+        assert content[0]["annotations"] == [
+            {"type": "speech_metadata", "style": "calm"}
+        ]
+        assert "annotations" not in content[1]
+
+    def test_recitation_block_bisects_batch(self):
+        pcm = _pcm_bytes(8)
+        ok_reply = json.dumps(
+            {
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [
+                            {
+                                "type": "audio",
+                                "mime_type": "audio/l16",
+                                "data": base64.b64encode(pcm).decode(),
+                            }
+                        ],
+                    }
+                ]
+            }
+        ).encode()
+        recitation_err = urllib.error.HTTPError(
+            "http://test",
+            400,
+            "Bad Request",
+            {},  # type: ignore[arg-type]
+            io.BytesIO(b'{"error":{"message":"recitation","code":"recitation"}}'),
+        )
+        turns = [
+            {"speaker": "Narrator", "voice": "v1", "text": "Line 1.", "style": ""},
+            {"speaker": "Kylantha", "voice": "v2", "text": "Line 2.", "style": ""},
+        ]
+        engine = _gemini_engine()
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=[
+                recitation_err,
+                _mock_response(ok_reply),
+                _mock_response(ok_reply),
+            ],
+        ) as mock_url:
+            audio, sr = engine.synthesize_multispeaker(turns)
+
+        assert sr == SAMPLE_RATE
+        assert len(audio) == 16
+        assert mock_url.call_count == 3
+
+    def test_non_gemini_refuses_multispeaker(self):
+        engine = _engine(api_base=OPENROUTER_BASE)
+        assert not engine.supports_multi_speaker
+        with pytest.raises(RuntimeError, match="--tts-dialect gemini"):
+            engine.synthesize_multispeaker(
+                [{"speaker": "Narrator", "voice": "Zephyr", "text": "Hi", "style": ""}]
+            )
+
+    def test_build_multispeaker_tasks_packs_chronologically(self, tmp_path):
+        from autiobook.dramatize import _build_multispeaker_tasks
+        from autiobook.llm import Character, ScriptSegment
+        from autiobook.pooling import process_audio_pipeline
+
+        cast_map = {
+            "Narrator": Character(name="Narrator", description="", voice=""),
+            "Kylantha": Character(name="Kylantha", description="", voice=""),
+            "Saphienne": Character(name="Saphienne", description="", voice=""),
+        }
+        voices = {
+            "Narrator": "voice_nar",
+            "Kylantha": "voice_kyl",
+            "Saphienne": "voice_sap",
+        }
+        segs = [
+            ScriptSegment(speaker="Narrator", text="A" * 40, instruction="neutral"),
+            ScriptSegment(speaker="Kylantha", text="B" * 40, instruction="excited"),
+            ScriptSegment(speaker="Saphienne", text="C" * 40, instruction="tender"),
+            ScriptSegment(speaker="Narrator", text="D" * 40, instruction="neutral"),
+        ]
+        seg_dir = tmp_path / "segments"
+        tasks = _build_multispeaker_tasks(
+            segs,
+            cast_map,
+            voices,
+            seg_dir,
+            tmp_path / "ch1.json",
+            model=GEMINI_MODEL,
+            max_chars=90,
+        )
+        # 40+40=80 <= 90 -> batch 1 (Narrator, Kylantha); 40+40=80 -> batch 2 (Saphienne, Narrator)
+        assert len(tasks) == 2
+        assert [t["speaker"] for t in tasks[0].turns or []] == ["Narrator", "Kylantha"]
+        assert [t["speaker"] for t in tasks[1].turns or []] == ["Saphienne", "Narrator"]
+
+        # verify pipeline executes batches in exact chronological order
+        seen_order: list[list[str]] = []
+
+        class FakeMultiEngine:
+            supports_multi_speaker = True
+            config = MagicMock(batch_size=1, seed=0)
+
+            def synthesize_multispeaker(self, turns):
+                seen_order.append([t["speaker"] for t in turns])
+                return np.zeros(240, dtype=np.float32), SAMPLE_RATE
+
+        out_wav = tmp_path / "ch1.wav"
+        process_audio_pipeline(FakeMultiEngine(), [(out_wav, tasks)])
+        assert seen_order == [["Narrator", "Kylantha"], ["Saphienne", "Narrator"]]
+        assert out_wav.exists()

@@ -73,6 +73,9 @@ class AudioTask:
     instruct: str = ""
     # preset-voice mode: use backend voice_id + instruct (no clone, no ref audio)
     preset_voice: Optional[str] = None
+    # multi-speaker batch mode (gemini 3.8 tts): ordered list of
+    # {"speaker", "voice", "text", "style"} dicts synthesized in one call.
+    turns: Optional[list[dict[str, str]]] = None
     chapter_idx: int = 0  # for chapter-ordered scheduling
     metadata: Optional[dict[str, Any]] = None  # arbitrary metadata for callbacks
 
@@ -94,7 +97,10 @@ class ChapterState:
 def _log_verbose_tasks(batch: list[AudioTask]) -> None:
     """print voice and text for each task in the batch."""
     for t in batch:
-        if t.preset_voice:
+        if t.turns:
+            speakers = list(dict.fromkeys(turn["speaker"] for turn in t.turns))
+            voice = f"multispeaker:{','.join(speakers)} ({len(t.turns)} turns)"
+        elif t.preset_voice:
             # a preset voice id names the backend voice, not the speaker, so
             # the speaker and emotion come from metadata to match the naming
             # that clone mode gets from its reference wav stem
@@ -114,6 +120,19 @@ def _run_synthesis(engine: Any, batch: list[AudioTask]) -> list[np.ndarray]:
 
     handles batch padding (for torch.compile) and OOM retry; does not save."""
     from .utils import normalize_tts_text
+
+    # multi-speaker batch: each AudioTask carries a full turn sequence for one
+    # Interactions API call (e.g. gemini 3.8 tts).
+    if batch[0].turns:
+        results: list[np.ndarray] = []
+        for task in batch:
+            norm_turns = [
+                {**turn, "text": normalize_tts_text(turn["text"])}
+                for turn in (task.turns or [])
+            ]
+            audio, _ = engine.synthesize_multispeaker(norm_turns)
+            results.append(audio)
+        return results
 
     # normalized here rather than at task construction so segment hashes stay
     # keyed on the script text, and cached takes are not invalidated
@@ -441,6 +460,9 @@ def _try_assemble_ready_chapters(
 
 def _get_voice_key(task: AudioTask) -> tuple:
     """get the voice grouping key for a task."""
+    if task.turns:
+        # unique per batch so multi-speaker batches stay in chronological order
+        return ("multispeaker", task.segment_hash)
     if task.preset_voice:
         return ("preset", task.preset_voice, task.instruct)
     return (

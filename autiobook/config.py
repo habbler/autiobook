@@ -132,6 +132,10 @@ GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
 # stored custom voices (designed or replicated) a google project may hold.
 # designing past it fails, so each run counts what is stored first.
 GEMINI_VOICE_QUOTA = 200
+# target character count per multi-speaker gemini 3.8 tts request. packing
+# consecutive dialogue and narration turns into one interactions api call cuts
+# request count ~20-30x and keeps synthesis in chronological chapter order.
+GEMINI_BATCH_MAX_CHARS = int(os.getenv("AUTIOBOOK_GEMINI_BATCH_CHARS", "1200"))
 # characters named in fewer places than this get a preset voice rather than a
 # designed one: the quota is per project, so a series spending it on walk-ons
 # runs out by book three. names and aliases are counted in the book's text.

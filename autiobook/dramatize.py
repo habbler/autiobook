@@ -28,6 +28,7 @@ from .config import (
     DEFAULT_REVIEW_LLM_MODEL,
     DEFAULT_THINKING_BUDGET,
     EMOTION_SEP,
+    GEMINI_BATCH_MAX_CHARS,
     RETAINED_SPEAKERS,
     REVIEW_BATCH_SIZE,
     SCRIPT_EXT,
@@ -1470,6 +1471,100 @@ def run_performance(
     )
 
 
+def _build_multispeaker_tasks(
+    segments: list[ScriptSegment],
+    cast_map: dict[str, Character],
+    preset_voices: dict[str, str],
+    segments_dir: Path,
+    txt_path: Path,
+    model: str,
+    max_chars: int = GEMINI_BATCH_MAX_CHARS,
+) -> list[AudioTask]:
+    """pack a chapter's segments chronologically into multi-speaker batches.
+
+    each batch stays within `max_chars` and preserves every turn's speaker,
+    bound voice_id, and emotion delivery style so gemini 3.8 tts renders an
+    entire scene in one request without reordering speakers.
+    """
+    from .utils import is_speakable
+
+    batches: list[tuple[list[dict[str, str]], int, int]] = []
+    cur_turns: list[dict[str, str]] = []
+    cur_speakers: set[str] = set()
+    cur_chars = 0
+    first_idx = 0
+    last_idx = 0
+
+    def _flush() -> None:
+        nonlocal cur_turns, cur_speakers, cur_chars
+        if cur_turns:
+            batches.append((cur_turns, first_idx, last_idx))
+            cur_turns = []
+            cur_speakers = set()
+            cur_chars = 0
+
+    for script_idx, segment in enumerate(segments):
+        if segment.speaker in RETAINED_SPEAKERS or not is_speakable(segment.text):
+            continue
+        char_opt = cast_map.get(segment.speaker) or cast_map.get("Narrator")
+        char_name = char_opt.name if char_opt else "Narrator"
+        voice_id = preset_voices.get(char_name) or preset_voices.get("Narrator")
+        if not voice_id:
+            continue
+        emotion = _resolve_emotion(segment.instruction)
+        emotion_instruct, _ = VOICE_EMOTIONS.get(emotion, ("", ""))
+
+        text_chunks = (
+            [c for c in chunk_text(segment.text, max_chars) if c.strip()]
+            if len(segment.text) > max_chars
+            else [segment.text]
+        )
+        for chunk in text_chunks:
+            would_exceed_chars = cur_chars + len(chunk) > max_chars
+            would_exceed_speakers = (
+                char_name not in cur_speakers and len(cur_speakers) >= 10
+            )
+            if cur_turns and (would_exceed_chars or would_exceed_speakers):
+                _flush()
+            if not cur_turns:
+                first_idx = script_idx
+            last_idx = script_idx
+            cur_turns.append(
+                {
+                    "speaker": char_name,
+                    "voice": voice_id,
+                    "text": chunk,
+                    "style": emotion_instruct,
+                }
+            )
+            cur_speakers.add(char_name)
+            cur_chars += len(chunk)
+
+    _flush()
+
+    tasks: list[AudioTask] = []
+    for batch_idx, (turns, start_idx, end_idx) in enumerate(batches):
+        batch_hash = compute_hash({"multispeaker_turns": turns, "model": model})
+        speakers = list(dict.fromkeys(t["speaker"] for t in turns))
+        tasks.append(
+            AudioTask(
+                text="\n".join(t["text"] for t in turns),
+                segment_hash=batch_hash,
+                segments_dir=segments_dir,
+                turns=turns,
+                metadata={
+                    "script_idx": start_idx,
+                    "end_script_idx": end_idx,
+                    "chunk_idx": batch_idx,
+                    "script_path": str(txt_path),
+                    "speaker": ", ".join(speakers),
+                    "turns": len(turns),
+                },
+            )
+        )
+    return tasks
+
+
 def _perform_pooled(
     engine: Any,
     pending: list[tuple[Path, Path]],
@@ -1519,9 +1614,26 @@ def _perform_pooled(
     chapter_data = []
     segments_dir = get_segments_dir(pending[0][1].parent)
 
+    use_multispeaker = bool(
+        preset_voices and getattr(engine, "supports_multi_speaker", False)
+    )
+    model_id = str(getattr(getattr(engine, "config", None), "model", "") or "")
+
     for txt_path, wav_path in pending:
         segments = load_script(txt_path)
         if not segments:
+            continue
+
+        if use_multispeaker:
+            chapter_tasks = _build_multispeaker_tasks(
+                segments,
+                cast_map,
+                preset_voices,
+                segments_dir,
+                txt_path,
+                model=model_id,
+            )
+            chapter_data.append((wav_path, chapter_tasks))
             continue
 
         chapter_tasks = []

@@ -797,6 +797,94 @@ class HTTPTTSEngine:
             "store": False,
         }
 
+    @property
+    def supports_multi_speaker(self) -> bool:
+        """true when the backend can render multiple speakers in one request."""
+        return self.dialect == TTS_DIALECT_GEMINI
+
+    def _gemini_multispeaker_body(
+        self,
+        turns: list[dict[str, str]],
+        response_format: str = "",
+    ) -> dict[str, Any]:
+        """build an interactions api body for a multi-speaker batch of turns.
+
+        each turn carries `speaker`, `voice`, `text`, and optional `style`.
+        """
+        response_format = response_format or self.response_format
+        mime_type = GEMINI_MIME_TYPES.get(response_format)
+        if mime_type is None:
+            raise RuntimeError(
+                f"gemini tts cannot serve response format "
+                f"'{response_format}'; use one of "
+                f"{', '.join(GEMINI_MIME_TYPES)}"
+            )
+        speech_config: list[dict[str, str]] = []
+        seen_speakers: set[str] = set()
+        for turn in turns:
+            speaker = turn["speaker"]
+            if speaker not in seen_speakers:
+                seen_speakers.add(speaker)
+                speech_config.append({"speaker": speaker, "voice": turn["voice"]})
+
+        # gemini's multi-speaker mode requires 2..10 distinct speakers. when a
+        # batch contains only one speaker (e.g. an unbroken narration passage),
+        # emit the single-speaker speech_config shape (no `speaker` keys).
+        single_speaker = len(speech_config) == 1
+        if single_speaker:
+            speech_config = [{"voice": speech_config[0]["voice"]}]
+
+        content: list[dict[str, Any]] = []
+        for turn in turns:
+            block: dict[str, Any] = {"type": "text", "text": turn["text"]}
+            meta: dict[str, str] = {"type": "speech_metadata"}
+            if not single_speaker:
+                meta["speaker"] = turn["speaker"]
+            if turn.get("style"):
+                meta["style"] = turn["style"]
+            if len(meta) > 1:
+                block["annotations"] = [meta]
+            content.append(block)
+        return {
+            "model": self.config.model,
+            "input": [{"type": "user_input", "content": content}],
+            "response_format": {
+                "type": "audio",
+                "mime_type": mime_type,
+                "sample_rate": SAMPLE_RATE,
+            },
+            "generation_config": {"speech_config": speech_config},
+            "store": False,
+        }
+
+    def synthesize_multispeaker(
+        self, turns: list[dict[str, str]]
+    ) -> tuple[np.ndarray, int]:
+        """synthesize a chronological sequence of speaker-tagged turns in one call.
+
+        if google's recitation filter blocks a long verbatim batch, bisects the
+        batch recursively and joins the resulting takes so synthesis completes
+        without failing the chapter.
+        """
+        self._require_gemini("multi-speaker synthesis")
+        if not turns:
+            return np.zeros(0, dtype=np.float32), SAMPLE_RATE
+        body = self._gemini_multispeaker_body(turns)
+        try:
+            reply = json.loads(_post_json(self._speech_url(), body, **self._auth()))
+        except RuntimeError as e:
+            if "recitation" in str(e).lower() and len(turns) > 1:
+                mid = len(turns) // 2
+                tqdm.write(
+                    f"  gemini recitation filter hit ({len(turns)} turns); "
+                    f"splitting into {mid} + {len(turns) - mid}..."
+                )
+                left, _ = self.synthesize_multispeaker(turns[:mid])
+                right, _ = self.synthesize_multispeaker(turns[mid:])
+                return np.concatenate([left, right]), SAMPLE_RATE
+            raise
+        return _decode_audio(_gemini_audio(reply), self.response_format), SAMPLE_RATE
+
     def _synthesize_one(
         self, text: str, voice: str = "", instruct: str = ""
     ) -> np.ndarray:
