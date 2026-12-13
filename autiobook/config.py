@@ -194,8 +194,8 @@ CHAPTER_PAUSE_MS = 1000
 # alone; they shape prosody. covers ascii hyphen, U+2010-U+2015, minus sign.
 LEADING_DASH_RE = re.compile(r"^[\s\-\u2010-\u2015\u2212]+")
 
-# mp3 export
-DEFAULT_BITRATE = "192k"
+# mp3 export (64k is standard for 24kHz mono spoken-word audiobooks)
+DEFAULT_BITRATE = "64k"
 UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 # logging
