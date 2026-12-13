@@ -1771,7 +1771,10 @@ def _perform_pooled(
 
         workdir = voices_dir.parent
         meta = load_metadata(workdir)
-        wav_to_idx = {Path(c["filename"]).stem: c["index"] for c in meta["chapters"]}
+        wav_to_idx = {
+            (c.get("filename_base") or Path(c["filename"]).stem): c["index"]
+            for c in meta["chapters"]
+        }
 
         def _export_and_clean(ch: Any, keep_hashes: set[str]) -> None:
             idx = wav_to_idx.get(ch.wav_path.stem)

@@ -28,7 +28,7 @@ def _setup_book(tmp_path: Path) -> tuple[Path, Path]:
         "title": "Test Book",
         "author": "Test Author",
         "chapters": [
-            {"index": 1, "title": "Chapter 1", "filename": "01_Chapter_1.txt"},
+            {"index": 1, "title": "Chapter 1", "filename_base": "01_Chapter_1"},
         ],
     }
     (extract_dir / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
