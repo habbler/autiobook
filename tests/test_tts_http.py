@@ -1567,3 +1567,143 @@ class TestGeminiMultiSpeaker:
         process_audio_pipeline(FakeMultiEngine(), [(out_wav, tasks)])
         assert seen_order == [["Narrator", "Kylantha"], ["Saphienne", "Narrator"]]
         assert out_wav.exists()
+
+
+class TestDeepInfraDialect:
+    """DeepInfra ResembleAI/chatterbox-turbo dialect wiring, speech, and cloning."""
+
+    def _args(self, **kwargs):
+        defaults = dict(
+            api_base=None,
+            api_key=None,
+            tts_api_base=None,
+            tts_api_key=None,
+            tts_dialect="auto",
+            tts_direction="field",
+            tts_voices="",
+            tts_model="",
+            voice=None,
+        )
+        return argparse.Namespace(**{**defaults, **kwargs})
+
+    def test_dialect_selects_deepinfra_defaults(self, monkeypatch):
+        from autiobook.config import (
+            DEEPINFRA_API_BASE,
+            DEEPINFRA_DEFAULT_SPEAKER,
+            DEEPINFRA_DEFAULT_TTS_MODEL,
+            TTS_DIALECT_DEEPINFRA,
+        )
+        from autiobook.utils import get_tts_config
+
+        monkeypatch.setenv("DEEPINFRA_API_KEY", "di-env")
+        cfg = get_tts_config(self._args(tts_dialect=TTS_DIALECT_DEEPINFRA))
+        assert isinstance(cfg, HTTPTTSConfig)
+        assert cfg.api_base == DEEPINFRA_API_BASE
+        assert cfg.api_key == "di-env"
+        assert cfg.model == DEEPINFRA_DEFAULT_TTS_MODEL
+        assert cfg.speaker == DEEPINFRA_DEFAULT_SPEAKER
+
+        engine = HTTPTTSEngine(cfg)
+        assert engine.dialect == TTS_DIALECT_DEEPINFRA
+        assert engine.response_format == TTS_FORMAT_WAV
+        assert not engine.supports_multi_speaker
+
+    def test_auto_detects_deepinfra_host(self):
+        from autiobook.config import DEEPINFRA_API_BASE, TTS_DIALECT_DEEPINFRA
+        from autiobook.tts_http import resolve_dialect
+
+        assert resolve_dialect("auto", DEEPINFRA_API_BASE) == TTS_DIALECT_DEEPINFRA
+
+    def test_synthesize_sends_clean_openai_body_without_instructions(self):
+        from autiobook.config import (
+            DEEPINFRA_API_BASE,
+            DEEPINFRA_DEFAULT_TTS_MODEL,
+            TTS_DIALECT_DEEPINFRA,
+        )
+
+        engine = HTTPTTSEngine(
+            HTTPTTSConfig(
+                api_base=DEEPINFRA_API_BASE,
+                api_key="di-test",
+                dialect=TTS_DIALECT_DEEPINFRA,
+                model=DEEPINFRA_DEFAULT_TTS_MODEL,
+                direction=TTS_DIRECTION_PREFIX,
+            )
+        )
+        with patch(
+            "urllib.request.urlopen",
+            return_value=_mock_response(_wav_bytes(0.02)),
+        ) as mock_url:
+            audio, sr = engine.synthesize("Hello world", instruct="warmly", speaker="v1")
+
+        assert sr == SAMPLE_RATE
+        assert len(audio) > 0
+        req = mock_url.call_args[0][0]
+        assert req.full_url == f"{DEEPINFRA_API_BASE}/audio/speech"
+        body = json.loads(req.data)
+        assert body == {
+            "model": DEEPINFRA_DEFAULT_TTS_MODEL,
+            "input": "Hello world",
+            "voice": "v1",
+            "response_format": "wav",
+        }
+
+    def test_list_voices_uses_deepinfra_voices_endpoint(self):
+        from autiobook.config import (
+            DEEPINFRA_API_BASE,
+            DEEPINFRA_VOICES_BASE,
+            TTS_DIALECT_DEEPINFRA,
+        )
+
+        engine = _engine(
+            api_base=DEEPINFRA_API_BASE,
+            api_key="di-test",
+            dialect=TTS_DIALECT_DEEPINFRA,
+        )
+        reply = {"voices": [{"voice_id": "v_nar"}, {"voice_id": "v_sap"}]}
+        with patch(
+            "urllib.request.urlopen",
+            return_value=_mock_response(json.dumps(reply).encode()),
+        ) as mock_url:
+            assert engine.list_voices() == ["v_nar", "v_sap"]
+        assert mock_url.call_args[0][0].full_url == f"{DEEPINFRA_VOICES_BASE}/voices"
+
+    def test_clone_voice_uploads_to_deepinfra_and_caches(self, tmp_path):
+        from autiobook.config import (
+            DEEPINFRA_API_BASE,
+            DEEPINFRA_DEFAULT_TTS_MODEL,
+            DEEPINFRA_VOICES_BASE,
+            TTS_DIALECT_DEEPINFRA,
+        )
+        from autiobook.tts_http import _voice_cache
+
+        _voice_cache.clear()
+        ref = tmp_path / "Narrator.wav"
+        ref.write_bytes(_wav_bytes(0.02))
+        engine = HTTPTTSEngine(
+            HTTPTTSConfig(
+                api_base=DEEPINFRA_API_BASE,
+                api_key="di-test",
+                dialect=TTS_DIALECT_DEEPINFRA,
+                model=DEEPINFRA_DEFAULT_TTS_MODEL,
+            )
+        )
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=[
+                _mock_response(json.dumps({"voice_id": "di_voice_1"}).encode()),
+                _mock_response(_wav_bytes(0.02)),
+                _mock_response(_wav_bytes(0.02)),
+            ],
+        ) as mock_url:
+            engine.clone_voice("First line.", ref, "ref text")
+            engine.clone_voice("Second line.", ref, "ref text")
+
+        assert mock_url.call_count == 3
+        assert (
+            mock_url.call_args_list[0][0][0].full_url
+            == f"{DEEPINFRA_VOICES_BASE}/voices/add"
+        )
+        speech_body = json.loads(mock_url.call_args_list[1][0][0].data)
+        assert speech_body["voice"] == "di_voice_1"
+        _voice_cache.clear()

@@ -11,6 +11,10 @@ from typing import Any, Callable, List, TypeVar
 
 from .config import (
     BASE_MODEL,
+    DEEPINFRA_API_BASE,
+    DEEPINFRA_API_KEY_ENV,
+    DEEPINFRA_DEFAULT_SPEAKER,
+    DEEPINFRA_DEFAULT_TTS_MODEL,
     DEFAULT_LLM_MODEL,
     DEFAULT_MODEL,
     DEFAULT_REVIEW_LLM_MODEL,
@@ -26,6 +30,7 @@ from .config import (
     LOG_FILE,
     MAX_CHUNK_SIZE,
     TTS_DIALECT_AUTO,
+    TTS_DIALECT_DEEPINFRA,
     TTS_DIALECT_GEMINI,
     TTS_DIALECTS,
     TTS_DIRECTIONS,
@@ -269,9 +274,9 @@ def add_common_args(parser: argparse.ArgumentParser, group: str = "all"):
             default=DEFAULT_TTS_DIALECT,
             choices=TTS_DIALECTS,
             help="tts request subset: gemini (google's interactions api, "
-            "gemini 3.8 tts), qwen (local server/engine), or openai (hosted "
-            "providers); auto picks by endpoint host and defaults to gemini "
-            "when no endpoint is configured",
+            "gemini 3.8 tts), deepinfra (ResembleAI/chatterbox-turbo), qwen "
+            "(local server/engine), or openai (hosted providers); auto picks "
+            "by endpoint host and defaults to gemini when no endpoint is set",
         )
         g.add_argument(
             "--tts-voices",
@@ -550,8 +555,12 @@ def _resolve_tts_model(args, default: str, override_flag: str = "") -> str:
 
     api_base, _ = tts_endpoint(args)
     dialect = getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT
-    if api_base and resolve_dialect(dialect, api_base) == TTS_DIALECT_GEMINI:
-        return DEFAULT_TTS_MODEL
+    if api_base:
+        resolved = resolve_dialect(dialect, api_base)
+        if resolved == TTS_DIALECT_GEMINI:
+            return DEFAULT_TTS_MODEL
+        if resolved == TTS_DIALECT_DEEPINFRA:
+            return DEEPINFRA_DEFAULT_TTS_MODEL
     return default
 
 
@@ -563,18 +572,25 @@ def tts_endpoint(args) -> tuple[str, str]:
 
     when no endpoint is configured, auto and gemini dialects default to google's
     gemini 3.8 tts interactions api and take $GEMINI_API_KEY ahead of the
-    shared key (which is usually another provider's when only tts runs on
-    gemini). pass --tts-dialect qwen with no endpoint to use the local engine.
+    shared key. deepinfra defaults to api.deepinfra.com/v1/openai and takes
+    $DEEPINFRA_API_KEY. pass --tts-dialect qwen with no endpoint for local tts.
     """
     from .tts_http import resolve_dialect
 
     dialect = getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT
     tts_key = getattr(args, "tts_api_key", None)
     base = getattr(args, "tts_api_base", None) or getattr(args, "api_base", None) or ""
-    if not base and dialect in (TTS_DIALECT_GEMINI, TTS_DIALECT_AUTO):
-        base = GEMINI_API_BASE
-    if not tts_key and resolve_dialect(dialect, base) == TTS_DIALECT_GEMINI:
-        tts_key = os.getenv(GEMINI_API_KEY_ENV)
+    if not base:
+        if dialect in (TTS_DIALECT_GEMINI, TTS_DIALECT_AUTO):
+            base = GEMINI_API_BASE
+        elif dialect == TTS_DIALECT_DEEPINFRA:
+            base = DEEPINFRA_API_BASE
+    resolved = resolve_dialect(dialect, base)
+    if not tts_key:
+        if resolved == TTS_DIALECT_GEMINI:
+            tts_key = os.getenv(GEMINI_API_KEY_ENV)
+        elif resolved == TTS_DIALECT_DEEPINFRA:
+            tts_key = os.getenv(DEEPINFRA_API_KEY_ENV)
     key = tts_key or getattr(args, "api_key", None) or ""
     return base, key
 
@@ -598,14 +614,19 @@ def _build_http_config(args, model: str):
     if voices:
         config.voices = [v.strip() for v in voices.split(",") if v.strip()]
     voice = getattr(args, "voice", None)
+    resolved = resolve_dialect(dialect, api_base)
     if voice:
         config.speaker = voice
-    elif hasattr(args, "voice") or resolve_dialect(dialect, api_base) == TTS_DIALECT_GEMINI:
-        config.speaker = (
-            GEMINI_DEFAULT_SPEAKER
-            if resolve_dialect(dialect, api_base) == TTS_DIALECT_GEMINI
-            else DEFAULT_SPEAKER
-        )
+    elif hasattr(args, "voice") or resolved in (
+        TTS_DIALECT_GEMINI,
+        TTS_DIALECT_DEEPINFRA,
+    ):
+        if resolved == TTS_DIALECT_GEMINI:
+            config.speaker = GEMINI_DEFAULT_SPEAKER
+        elif resolved == TTS_DIALECT_DEEPINFRA:
+            config.speaker = DEEPINFRA_DEFAULT_SPEAKER
+        else:
+            config.speaker = DEFAULT_SPEAKER
     if hasattr(args, "speaker") and args.speaker:
         setattr(config, "voice", args.speaker)
     return config

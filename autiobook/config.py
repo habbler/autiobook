@@ -115,11 +115,13 @@ TTS_DIALECT_AUTO = "auto"
 TTS_DIALECT_QWEN = "qwen"
 TTS_DIALECT_OPENAI = "openai"
 TTS_DIALECT_GEMINI = "gemini"
+TTS_DIALECT_DEEPINFRA = "deepinfra"
 TTS_DIALECTS = [
     TTS_DIALECT_AUTO,
     TTS_DIALECT_QWEN,
     TTS_DIALECT_OPENAI,
     TTS_DIALECT_GEMINI,
+    TTS_DIALECT_DEEPINFRA,
 ]
 DEFAULT_TTS_DIALECT = os.getenv("AUTIOBOOK_TTS_DIALECT", TTS_DIALECT_AUTO)
 OPENAI_DIALECT_HOSTS = ["openrouter.ai", "api.openai.com"]
@@ -129,6 +131,12 @@ GEMINI_OPENAI_BASE = f"{GEMINI_API_BASE}/openai"
 # the gemini dialect falls back to google's own key variable, so a key set for
 # the llm (litellm reads the same one) does not need repeating for tts.
 GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
+DEEPINFRA_DIALECT_HOSTS = ["api.deepinfra.com"]
+DEEPINFRA_API_BASE = "https://api.deepinfra.com/v1/openai"
+DEEPINFRA_VOICES_BASE = "https://api.deepinfra.com/v1"
+DEEPINFRA_API_KEY_ENV = "DEEPINFRA_API_KEY"
+DEEPINFRA_DEFAULT_TTS_MODEL = "ResembleAI/chatterbox-turbo"
+DEEPINFRA_DEFAULT_SPEAKER = "default"
 # stored custom voices (designed or replicated) a google project may hold.
 # designing past it fails, so each run counts what is stored first.
 GEMINI_VOICE_QUOTA = 200

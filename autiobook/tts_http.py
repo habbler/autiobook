@@ -19,6 +19,8 @@ import soundfile as sf  # type: ignore
 from tqdm import tqdm  # type: ignore
 
 from .config import (
+    DEEPINFRA_DIALECT_HOSTS,
+    DEEPINFRA_VOICES_BASE,
     DEFAULT_TTS_DIALECT,
     DEFAULT_TTS_DIRECTION,
     DEFAULT_TTS_RESPONSE_FORMAT,
@@ -28,6 +30,7 @@ from .config import (
     OPENAI_DIALECT_HOSTS,
     SAMPLE_RATE,
     TTS_DIALECT_AUTO,
+    TTS_DIALECT_DEEPINFRA,
     TTS_DIALECT_GEMINI,
     TTS_DIALECT_OPENAI,
     TTS_DIALECT_QWEN,
@@ -156,6 +159,8 @@ def resolve_dialect(dialect: str, api_base: str) -> str:
     host = urllib.parse.urlparse(api_base).hostname or ""
     if host in GEMINI_DIALECT_HOSTS:
         return TTS_DIALECT_GEMINI
+    if host in DEEPINFRA_DIALECT_HOSTS:
+        return TTS_DIALECT_DEEPINFRA
     return TTS_DIALECT_OPENAI if host in OPENAI_DIALECT_HOSTS else TTS_DIALECT_QWEN
 
 
@@ -163,7 +168,9 @@ def resolve_response_format(response_format: str, dialect: str) -> str:
     """speech response format, defaulted to what the dialect's servers emit."""
     if response_format:
         return response_format
-    return TTS_FORMAT_WAV if dialect == TTS_DIALECT_QWEN else TTS_FORMAT_PCM
+    if dialect in (TTS_DIALECT_QWEN, TTS_DIALECT_DEEPINFRA):
+        return TTS_FORMAT_WAV
+    return TTS_FORMAT_PCM
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -704,6 +711,23 @@ class HTTPTTSEngine:
         configured = self.config.voices or known_voices(self.config.model)
         if configured:
             return list(configured)
+        if self.dialect == TTS_DIALECT_DEEPINFRA:
+            resp = _get_json(
+                f"{DEEPINFRA_VOICES_BASE}/voices", api_key=self.config.api_key
+            )
+            voices = resp.get("voices", []) if isinstance(resp, dict) else resp
+            if isinstance(voices, list):
+                out: list[str] = []
+                for item in voices:
+                    if isinstance(item, dict):
+                        vid = item.get("voice_id") or item.get("id")
+                        if vid:
+                            out.append(str(vid))
+                    elif item:
+                        out.append(str(item))
+                if out:
+                    return out
+            return []
         if self.dialect != TTS_DIALECT_QWEN:
             raise RuntimeError(
                 f"{self.config.api_base} has no /audio/voices endpoint and no "
@@ -732,6 +756,15 @@ class HTTPTTSEngine:
         """
         if self.dialect == TTS_DIALECT_GEMINI:
             return self._gemini_body(text, voice, instruct)
+        if self.dialect == TTS_DIALECT_DEEPINFRA:
+            # chatterbox-turbo on deepinfra reads input verbatim and takes no
+            # qwen sampler extensions; direction is not prefixed into text.
+            return {
+                "model": self.config.model,
+                "input": text,
+                "voice": voice or self.config.speaker,
+                "response_format": self.response_format,
+            }
         if instruct and self.config.direction == TTS_DIRECTION_PREFIX:
             text = TTS_DIRECTION_TEMPLATE.format(instruct=instruct, text=text)
             instruct = ""
@@ -977,7 +1010,8 @@ class HTTPTTSEngine:
 
         refresh=True re-registers even on a cache hit, for when the server has
         forgotten the id we hold."""
-        self._require_qwen("voice cloning")
+        if self.dialect not in (TTS_DIALECT_QWEN, TTS_DIALECT_DEEPINFRA):
+            self._require_qwen("voice cloning")
         # normalize ref_audio to (audio_array, sample_rate)
         if isinstance(ref_audio, (str, Path)):
             audio_path = str(ref_audio)
@@ -996,6 +1030,31 @@ class HTTPTTSEngine:
 
         wav_bytes = _numpy_to_wav_bytes(audio_data, audio_sr)
 
+        if self.dialect == TTS_DIALECT_DEEPINFRA:
+            name = (
+                Path(audio_path).stem
+                if not audio_path.startswith("<")
+                else "autiobook_clone"
+            )
+            try:
+                resp = _post_multipart(
+                    f"{DEEPINFRA_VOICES_BASE}/voices/add",
+                    fields={"name": name, "description": "autiobook voice"},
+                    files={"files": ("reference.wav", wav_bytes)},
+                    api_key=self.config.api_key,
+                )
+            except RuntimeError as e:
+                if "voice" in str(e).lower() and "403" in str(e):
+                    raise RuntimeError(
+                        f"{e} — enable the 'voice' scope on your DEEPINFRA_API_KEY "
+                        "to upload custom reference voices"
+                    ) from e
+                raise
+            voice_id = str(resp.get("voice_id") or resp["id"])
+            _voice_cache[cache_key] = voice_id
+            print(f"created deepinfra voice: {voice_id} ({name})")
+            return voice_id
+
         fields = {"name": "autiobook_clone", "ref_text": ref_text}
         if self.config.model:
             fields["model"] = self.config.model
@@ -1007,7 +1066,7 @@ class HTTPTTSEngine:
             api_key=self.config.api_key,
         )
 
-        voice_id: str = resp["id"]
+        voice_id = str(resp["id"])
         _voice_cache[cache_key] = voice_id
         print(f"created server voice: {voice_id} ({resp.get('mode', 'xvec')})")
         return voice_id

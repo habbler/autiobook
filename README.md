@@ -363,6 +363,21 @@ year without use, so designing is held back for characters who matter:
 
 voice cloning through gemini's `/voices` api is not wired up yet.
 
+### deepinfra (`ResembleAI/chatterbox-turbo`)
+
+`--tts-dialect deepinfra` talks to deepinfra's `ResembleAI/chatterbox-turbo`
+model (`https://api.deepinfra.com/v1/openai`), returning 24khz wav audio and
+taking `$DEEPINFRA_API_KEY` automatically (no endpoint flag needed):
+
+```bash
+export DEEPINFRA_API_KEY=...
+autiobook convert book.epub --tts-dialect deepinfra
+```
+
+for multi-character dramatization, each character's reference `.wav` clip is
+uploaded once to deepinfra's `/v1/voices/add` endpoint (requires the `voice`
+scope on your deepinfra api key) and synthesized per-speaker.
+
 ### series casts
 
 `--series path/to/series.json` (or `$AUTIOBOOK_SERIES`) shares one cast and
