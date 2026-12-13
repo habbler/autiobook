@@ -26,7 +26,14 @@ from autiobook.config import (
     TTS_FORMAT_PCM,
     TTS_FORMAT_WAV,
 )
-from autiobook.tts_http import HTTPTTSConfig, HTTPTTSEngine
+from autiobook.tts_http import HTTPTTSConfig, HTTPTTSEngine, _pacer
+
+
+@pytest.fixture(autouse=True)
+def _reset_pacer():
+    _pacer.reset()
+    yield
+    _pacer.reset()
 
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 LOCAL_BASE = "http://localhost:8080/v1"
@@ -1168,6 +1175,54 @@ class TestGeminiConfigFromArgs:
         )
         assert config.api_key == "sk-or-test"
 
+    def test_defaults_to_gemini_3_8_flash_tts_without_flags(self, monkeypatch):
+        from autiobook.config import GEMINI_DEFAULT_SPEAKER
+        from autiobook.utils import get_clone_config, get_design_config, get_tts_config
+
+        monkeypatch.setenv("GEMINI_API_KEY", "g-env")
+        args = self._args(tts_model="")
+        for getter in (get_tts_config, get_design_config, get_clone_config):
+            config = getter(args)
+            assert isinstance(config, HTTPTTSConfig)
+            assert config.api_base == GEMINI_API_BASE
+            assert config.api_key == "g-env"
+            assert config.model == GEMINI_MODEL
+            assert config.speaker == GEMINI_DEFAULT_SPEAKER
+
+    def test_local_qwen_server_keeps_qwen_default_models(self):
+        from autiobook.config import BASE_MODEL, DEFAULT_MODEL, VOICE_DESIGN_MODEL
+        from autiobook.utils import get_clone_config, get_design_config, get_tts_config
+
+        args = self._args(tts_api_base=LOCAL_BASE, tts_model="")
+        assert get_tts_config(args).model == DEFAULT_MODEL
+        assert get_design_config(args).model == VOICE_DESIGN_MODEL
+        assert get_clone_config(args).model == BASE_MODEL
+
+    def test_explicit_qwen_dialect_without_endpoint_uses_local_engine(self):
+        from autiobook.config import DEFAULT_MODEL, DEFAULT_SPEAKER
+        from autiobook.tts import TTSConfig
+        from autiobook.utils import get_tts_config
+
+        config = get_tts_config(self._args(tts_dialect=TTS_DIALECT_QWEN, tts_model=""))
+        assert isinstance(config, TTSConfig)
+        assert config.model_name == DEFAULT_MODEL
+        assert config.speaker == DEFAULT_SPEAKER
+
+    def test_resolve_voice_modes_defaults_to_design_on_gemini(self):
+        from autiobook.utils import get_design_config, resolve_voice_modes
+
+        gemini_cfg = get_design_config(self._args(tts_model=""))
+        assert resolve_voice_modes(self._args(), gemini_cfg) == (True, True)
+        assert resolve_voice_modes(
+            self._args(preset_voices=True), gemini_cfg
+        ) == (True, False)
+        assert resolve_voice_modes(
+            self._args(design_voices=True), gemini_cfg
+        ) == (True, True)
+
+        qwen_cfg = get_design_config(self._args(tts_api_base=LOCAL_BASE, tts_model=""))
+        assert resolve_voice_modes(self._args(), qwen_cfg) == (False, False)
+
 
 def _gemini_http_error(code: int) -> urllib.error.HTTPError:
     return urllib.error.HTTPError(
@@ -1312,3 +1367,51 @@ class TestGeminiVoiceApi:
             engine.create_designed_voice("p", "n")
         with pytest.raises(RuntimeError, match="--tts-dialect gemini"):
             engine.voice_exists("voice_a")
+
+
+class TestAdaptivePacer:
+    """AIMD rate-limit pacing and Retry-After handling on HTTP 429."""
+
+    def test_backs_off_on_429_and_recovers_after_clean_streak(self):
+        from autiobook.tts_http import _AdaptivePacer
+
+        pacer = _AdaptivePacer(
+            initial_interval=1.0, backoff_factor=1.5, recovery_streak=3
+        )
+        assert pacer.interval == 0.0
+
+        pacer.on_rate_limit()
+        assert pacer.interval == 1.0
+
+        pacer.on_rate_limit()
+        assert pacer.interval == 1.5
+
+        # clean requests below recovery_streak keep interval steady
+        pacer.on_success()
+        pacer.on_success()
+        assert pacer.interval == 1.5
+
+        # hitting recovery_streak gently reduces interval
+        pacer.on_success()
+        assert pacer.interval < 1.5
+
+    def test_retry_after_header_used_for_retry_and_pacing(self):
+        err = urllib.error.HTTPError(
+            "http://test",
+            429,
+            "Too Many Requests",
+            {"Retry-After": "7"},  # type: ignore[arg-type]
+            io.BytesIO(b"rate limited"),
+        )
+        engine = _engine(api_base=OPENROUTER_BASE)
+        with (
+            patch(
+                "urllib.request.urlopen",
+                side_effect=[err, _mock_response(_pcm_bytes(4))],
+            ),
+            patch("time.sleep") as sleep,
+        ):
+            engine.synthesize("hello")
+
+        assert sleep.call_args_list[0][0][0] == 7.0
+        assert _pacer.interval == 7.0

@@ -1045,11 +1045,10 @@ def _assign_round_robin(
 
 
 def cmd_audition(args):
-    from .utils import get_design_config
+    from .utils import get_design_config, resolve_voice_modes
 
     config = get_design_config(args)
-    design_voices = getattr(args, "design_voices", False)
-    preset_voices = getattr(args, "preset_voices", False) or design_voices
+    preset_voices, design_voices = resolve_voice_modes(args, config)
     directed = getattr(args, "directed", False)
     if preset_voices:
         # preset mode needs an http backend and the custom-voice tts model

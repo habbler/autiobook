@@ -316,19 +316,23 @@ and every line comes out flat.
 to keep tts local while the llm runs hosted (or the reverse), set
 `--tts-api-base`/`--tts-api-key` alongside `--api-base`/`--api-key`.
 
-### gemini 3.8 tts (native)
+### gemini 3.8 tts (native, default)
 
-gemini 3.8 tts (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`) is
-spoken to directly through google's interactions api with `--tts-dialect
-gemini`, selected automatically for `generativelanguage.googleapis.com`. no
-endpoint is needed: it defaults to google's, and the key comes from
-`--tts-api-key`, then `$GEMINI_API_KEY`, then `--api-key`.
+voice generation defaults to gemini 3.8 flash tts (`gemini-3.8-flash-tts`;
+`gemini-3.8-flash-lite-tts` is also supported) through google's interactions
+api. when no `--tts-api-base` or `--api-base` is configured, `--tts-dialect
+auto` selects gemini automatically and reads the key from `--tts-api-key`,
+then `$GEMINI_API_KEY`, then `--api-key`. (pass `--tts-dialect qwen` with no
+endpoint to use the local in-process qwen3-tts engine instead.)
 
 ```bash
 export GEMINI_API_KEY=...
-autiobook dramatize book.epub \
-    --tts-dialect gemini --tts-model gemini-3.8-flash-tts --preset-voices
+autiobook dramatize book.epub
 ```
+
+on gemini, `dramatize` and `audition` default to `--design-voices` (pass
+`--preset-voices` to use only the 30 prebuilt voices without designing custom
+ones).
 
 3.8 reads its input as a verbatim transcript, so emotion and voice direction
 always travel as `speech_metadata.style`; `--tts-direction` is ignored, since
@@ -367,10 +371,8 @@ the book's `series_link.json`, so later runs of that book need not repeat
 the flag. passing a different file moves the book to that series.
 
 ```bash
-autiobook dramatize book1.epub --series mistborn.json \
-    --tts-dialect gemini --tts-model gemini-3.8-flash-tts --design-voices
-autiobook dramatize book2.epub --series mistborn.json \
-    --tts-dialect gemini --tts-model gemini-3.8-flash-tts --design-voices
+autiobook dramatize book1.epub --series mistborn.json
+autiobook dramatize book2.epub --series mistborn.json
 ```
 
 - **cast:** before the llm reads a book, every series character its text

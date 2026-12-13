@@ -1,8 +1,10 @@
 """llm integration for script and cast generation."""
 
 import json
+import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, List, Optional, TypeVar, cast
@@ -12,6 +14,9 @@ from .config import (
     DEFAULT_LLM_MODEL,
     DEFAULT_THINKING_BUDGET,
     EMOTION_KEYS,
+    GEMINI_API_KEY_ENV,
+    GEMINI_DIALECT_HOSTS,
+    GEMINI_OPENAI_BASE,
     LLM_MAX_RETRIES,
     LLM_RETRY_DELAY,
     LLM_TIMEOUT,
@@ -263,21 +268,23 @@ def _call_llm(
     if seed is None:
         seed = active_seed()
 
-    url = (
-        f"{api_base}/chat/completions"
-        if api_base
-        else "https://api.openai.com/v1/chat/completions"
-    )
+    base = (api_base or GEMINI_OPENAI_BASE).rstrip("/")
+    url = f"{base}/chat/completions"
+    is_gemini = (urllib.parse.urlparse(base).hostname or "") in GEMINI_DIALECT_HOSTS
+    if not api_key and is_gemini:
+        api_key = os.getenv(GEMINI_API_KEY_ENV)
 
     body: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "response_format": {"type": "json_object"},
     }
-    if thinking_budget > 0:
-        body["thinking_budget_tokens"] = thinking_budget
-    if seed > 0:
-        body["seed"] = seed
+    # google's openai-compatible endpoint rejects unknown fields with HTTP 400.
+    if not is_gemini:
+        if thinking_budget > 0:
+            body["thinking_budget_tokens"] = thinking_budget
+        if seed > 0:
+            body["seed"] = seed
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if api_key:

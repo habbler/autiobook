@@ -27,16 +27,20 @@ VOICE_DESIGN_MODEL = os.getenv(
     "AUTIOBOOK_TTS_DESIGN_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 )
 BASE_MODEL = os.getenv("AUTIOBOOK_TTS_CLONE_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-Base")
-# one model for every mode, overriding the three qwen-specific defaults above.
-# hosted providers serve design, cloning and synthesis from a single model id.
-DEFAULT_TTS_MODEL = os.getenv("AUTIOBOOK_TTS_MODEL", "")
+# default tts model: google's native gemini 3.8 flash tts. overrides the three
+# qwen-specific defaults above whenever gemini is active or AUTIOBOOK_TTS_MODEL
+# is set explicitly.
+GEMINI_DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
+DEFAULT_TTS_MODEL = os.getenv("AUTIOBOOK_TTS_MODEL", GEMINI_DEFAULT_TTS_MODEL)
 DEFAULT_SPEAKER = "ryan"
+GEMINI_DEFAULT_SPEAKER = "Zephyr"
 RETAINED_SPEAKERS = {"Retained", "Unvoiced", "Silent"}  # text kept but not narrated
 MAX_CHUNK_SIZE = 500  # balance between coherence and decode speed
 SAMPLE_RATE = 24000
 
 # llm settings
-DEFAULT_LLM_MODEL = os.getenv("AUTIOBOOK_LLM_MODEL", "openai/gpt-4o")
+GEMINI_DEFAULT_LLM_MODEL = "gemini-4-hydrogen"
+DEFAULT_LLM_MODEL = os.getenv("AUTIOBOOK_LLM_MODEL", GEMINI_DEFAULT_LLM_MODEL)
 # review uses a stricter pass over already-generated scripts; defaults to the
 # main llm model but can be overridden separately for cost/quality tuning.
 DEFAULT_REVIEW_LLM_MODEL = os.getenv("AUTIOBOOK_REVIEW_LLM_MODEL", DEFAULT_LLM_MODEL)
@@ -121,6 +125,7 @@ DEFAULT_TTS_DIALECT = os.getenv("AUTIOBOOK_TTS_DIALECT", TTS_DIALECT_AUTO)
 OPENAI_DIALECT_HOSTS = ["openrouter.ai", "api.openai.com"]
 GEMINI_DIALECT_HOSTS = ["generativelanguage.googleapis.com"]
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_OPENAI_BASE = f"{GEMINI_API_BASE}/openai"
 # the gemini dialect falls back to google's own key variable, so a key set for
 # the llm (litellm reads the same one) does not need repeating for tts.
 GEMINI_API_KEY_ENV = "GEMINI_API_KEY"

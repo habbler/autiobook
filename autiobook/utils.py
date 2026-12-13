@@ -21,9 +21,11 @@ from .config import (
     DEFAULT_TTS_MODEL,
     GEMINI_API_BASE,
     GEMINI_API_KEY_ENV,
+    GEMINI_DEFAULT_SPEAKER,
     LEADING_DASH_RE,
     LOG_FILE,
     MAX_CHUNK_SIZE,
+    TTS_DIALECT_AUTO,
     TTS_DIALECT_GEMINI,
     TTS_DIALECTS,
     TTS_DIRECTIONS,
@@ -40,11 +42,13 @@ def retry_with_backoff(
     retryable: Callable[[Exception], bool] | None = None,
     report: Callable[[str], None] = print,
     label: str = "api error",
+    delay_for: Callable[[Exception, float], float] | None = None,
 ) -> T:
     """call fn, retrying with exponential backoff until it stops failing.
 
     `retryable` decides which errors are worth another attempt; what it rejects
-    propagates immediately, as does the last attempt's failure.
+    propagates immediately, as does the last attempt's failure. `delay_for`,
+    when supplied, may adjust the wait for a specific error (e.g. Retry-After).
     """
     delay = initial_delay
     for _ in range(max_retries):
@@ -53,8 +57,9 @@ def retry_with_backoff(
         except Exception as e:
             if retryable is not None and not retryable(e):
                 raise
-            report(f"  {label}: {e}, retrying in {delay:.1f}s...")
-            time.sleep(delay)
+            wait = delay_for(e, delay) if delay_for is not None else delay
+            report(f"  {label}: {e}, retrying in {wait:.1f}s...")
+            time.sleep(wait)
             delay *= 2
     return fn()
 
@@ -233,10 +238,9 @@ def add_common_args(parser: argparse.ArgumentParser, group: str = "all"):
 
         g.add_argument(
             "--tts-model",
-            default=DEFAULT_TTS_MODEL,
-            help="default tts model for every mode, overriding the qwen "
-            "defaults (used unless a --tts-*-model is given; "
-            "defaults to $AUTIOBOOK_TTS_MODEL)",
+            default=os.getenv("AUTIOBOOK_TTS_MODEL", ""),
+            help="tts model for every mode (defaults to $AUTIOBOOK_TTS_MODEL, "
+            f"or {DEFAULT_TTS_MODEL} on gemini and the qwen defaults on qwen)",
         )
         g.add_argument(
             "--tts-design-model",
@@ -264,9 +268,10 @@ def add_common_args(parser: argparse.ArgumentParser, group: str = "all"):
             "--tts-dialect",
             default=DEFAULT_TTS_DIALECT,
             choices=TTS_DIALECTS,
-            help="tts request subset: qwen (local server), openai (hosted "
-            "providers) or gemini (google's interactions api, for gemini 3.8 "
-            "tts); auto picks by endpoint host",
+            help="tts request subset: gemini (google's interactions api, "
+            "gemini 3.8 tts), qwen (local server/engine), or openai (hosted "
+            "providers); auto picks by endpoint host and defaults to gemini "
+            "when no endpoint is configured",
         )
         g.add_argument(
             "--tts-voices",
@@ -319,8 +324,9 @@ def add_common_args(parser: argparse.ArgumentParser, group: str = "all"):
         g.add_argument(
             "-s",
             "--voice",
-            default=DEFAULT_SPEAKER,
-            help="base tts voice",
+            default=None,
+            help=f"base tts voice (defaults to {GEMINI_DEFAULT_SPEAKER} on "
+            f"gemini, {DEFAULT_SPEAKER} on qwen)",
         )
         g.add_argument(
             "--speaker",
@@ -530,14 +536,23 @@ def create_tts_engine(config):
 def _resolve_tts_model(args, default: str, override_flag: str = "") -> str:
     """resolve tts model name from args with fallback chain.
 
-    priority: --tts-{override}-model > --tts-model > default
+    priority: --tts-{override}-model > --tts-model > gemini default (when
+    resolved dialect is gemini) > mode-specific qwen default
     """
     if override_flag:
         override = getattr(args, f"tts_{override_flag}_model", "")
         if override:
             return override
     base = getattr(args, "tts_model", "")
-    return base or default
+    if base:
+        return base
+    from .tts_http import resolve_dialect
+
+    api_base, _ = tts_endpoint(args)
+    dialect = getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT
+    if api_base and resolve_dialect(dialect, api_base) == TTS_DIALECT_GEMINI:
+        return DEFAULT_TTS_MODEL
+    return default
 
 
 def tts_endpoint(args) -> tuple[str, str]:
@@ -546,16 +561,17 @@ def tts_endpoint(args) -> tuple[str, str]:
     the split exists so tts and llm can sit on different providers -- a hosted
     tts backend with a local llm, or the reverse.
 
-    the gemini dialect needs no endpoint: it defaults to google's, and takes
-    $GEMINI_API_KEY ahead of the shared key, which is usually another
-    provider's when only tts runs on gemini.
+    when no endpoint is configured, auto and gemini dialects default to google's
+    gemini 3.8 tts interactions api and take $GEMINI_API_KEY ahead of the
+    shared key (which is usually another provider's when only tts runs on
+    gemini). pass --tts-dialect qwen with no endpoint to use the local engine.
     """
     from .tts_http import resolve_dialect
 
     dialect = getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT
     tts_key = getattr(args, "tts_api_key", None)
     base = getattr(args, "tts_api_base", None) or getattr(args, "api_base", None) or ""
-    if not base and dialect == TTS_DIALECT_GEMINI:
+    if not base and dialect in (TTS_DIALECT_GEMINI, TTS_DIALECT_AUTO):
         base = GEMINI_API_BASE
     if not tts_key and resolve_dialect(dialect, base) == TTS_DIALECT_GEMINI:
         tts_key = os.getenv(GEMINI_API_KEY_ENV)
@@ -565,14 +581,15 @@ def tts_endpoint(args) -> tuple[str, str]:
 
 def _build_http_config(args, model: str):
     """build http tts config from args."""
-    from .tts_http import HTTPTTSConfig
+    from .tts_http import HTTPTTSConfig, resolve_dialect
 
     api_base, api_key = tts_endpoint(args)
     voices = getattr(args, "tts_voices", "") or ""
+    dialect = getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT
     config = HTTPTTSConfig(
         api_base=api_base,
         api_key=api_key,
-        dialect=getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT,
+        dialect=dialect,
         direction=getattr(args, "tts_direction", None) or DEFAULT_TTS_DIRECTION,
         model=model,
         chunk_size=getattr(args, "chunk_size", MAX_CHUNK_SIZE),
@@ -580,8 +597,15 @@ def _build_http_config(args, model: str):
     )
     if voices:
         config.voices = [v.strip() for v in voices.split(",") if v.strip()]
-    if hasattr(args, "voice"):
-        config.speaker = args.voice
+    voice = getattr(args, "voice", None)
+    if voice:
+        config.speaker = voice
+    elif hasattr(args, "voice") or resolve_dialect(dialect, api_base) == TTS_DIALECT_GEMINI:
+        config.speaker = (
+            GEMINI_DEFAULT_SPEAKER
+            if resolve_dialect(dialect, api_base) == TTS_DIALECT_GEMINI
+            else DEFAULT_SPEAKER
+        )
     if hasattr(args, "speaker") and args.speaker:
         setattr(config, "voice", args.speaker)
     return config
@@ -600,11 +624,34 @@ def _build_local_config(args, model: str):
         do_sample=not getattr(args, "greedy", False),
         temperature=getattr(args, "temperature", None),
     )
-    if hasattr(args, "voice"):
-        config.speaker = args.voice
+    voice = getattr(args, "voice", None)
+    if voice:
+        config.speaker = voice
     if hasattr(args, "speaker") and args.speaker:
         setattr(config, "voice", args.speaker)
     return config
+
+
+def resolve_voice_modes(args, config: Any) -> tuple[bool, bool]:
+    """resolve (preset_voices, design_voices) from cli args and tts config.
+
+    gemini 3.8 tts has no local wav-cloning voice-design path, so when neither
+    --preset-voices nor --design-voices is passed on the gemini dialect, default
+    to gemini voice design (which implies preset_voices for walk-ons and extras).
+    passing --preset-voices alone keeps design_voices=False.
+    """
+    from .tts_http import HTTPTTSConfig, resolve_dialect
+
+    design_voices = getattr(args, "design_voices", False)
+    preset_voices = getattr(args, "preset_voices", False) or design_voices
+    if (
+        not preset_voices
+        and isinstance(config, HTTPTTSConfig)
+        and resolve_dialect(config.dialect, config.api_base) == TTS_DIALECT_GEMINI
+    ):
+        design_voices = True
+        preset_voices = True
+    return preset_voices, design_voices
 
 
 def get_tts_config(args):

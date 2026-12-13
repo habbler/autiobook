@@ -150,15 +150,14 @@ def _run_pipeline(args, process_fn, name, phases=None):
 def cmd_dramatize(args):
     """generate script and cast using LLM."""
     from .dramatize import dramatize_book
-    from .utils import get_clone_config, get_design_config
+    from .utils import get_clone_config, get_design_config, resolve_voice_modes
 
     design_config = get_design_config(args)
     clone_config = get_clone_config(args)
 
     step = getattr(args, "step", False)
     emotions = getattr(args, "emotions", False)
-    design_voices = getattr(args, "design_voices", False)
-    preset_voices = getattr(args, "preset_voices", False) or design_voices
+    preset_voices, design_voices = resolve_voice_modes(args, design_config)
     directed = getattr(args, "directed", False)
     accept = getattr(args, "accept", False)
     phases = ["extract", "cast", "audition"]

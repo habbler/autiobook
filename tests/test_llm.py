@@ -771,3 +771,33 @@ class TestMergeUnspeakableSegments:
         merged = merge_unspeakable_segments(segs)
         assert "".join(s.text for s in merged) == "".join(s.text for s in segs)
         assert len(merged) == 3
+
+
+class TestGeminiLLMDefaults:
+    """LLM analysis defaults to gemini-4-hydrogen via Google's OpenAI-compat endpoint."""
+
+    def test_defaults_to_gemini_4_hydrogen_and_omits_unsupported_fields(
+        self, monkeypatch
+    ):
+        from autiobook.config import (
+            DEFAULT_LLM_MODEL,
+            GEMINI_DEFAULT_LLM_MODEL,
+            GEMINI_OPENAI_BASE,
+        )
+        from autiobook.llm import _query_llm_json
+
+        monkeypatch.setenv("GEMINI_API_KEY", "g-test-key")
+        mock_resp = _mock_urlopen('{"result": "ok"}')
+
+        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_url:
+            _query_llm_json(
+                system_prompt="sys", user_prompt="usr", model=DEFAULT_LLM_MODEL
+            )
+
+            req = mock_url.call_args[0][0]
+            assert req.full_url == f"{GEMINI_OPENAI_BASE}/chat/completions"
+            assert req.get_header("Authorization") == "Bearer g-test-key"
+            body = json.loads(req.data)
+            assert body["model"] == GEMINI_DEFAULT_LLM_MODEL
+            assert "seed" not in body
+            assert "thinking_budget_tokens" not in body

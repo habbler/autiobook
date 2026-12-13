@@ -1,13 +1,16 @@
 """http tts engine using openai-compatible speech api."""
 
 import base64
+import email.utils
 import http.client
 import io
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -194,6 +197,86 @@ def _gemini_audio(interaction: dict) -> bytes:
 TRANSPORT_ERRORS = (OSError, http.client.HTTPException)
 
 
+def _retry_after_seconds(err: Exception) -> float | None:
+    """parse Retry-After header (seconds or HTTP-date) from an HTTPError."""
+    if not isinstance(err, urllib.error.HTTPError) or not err.headers:
+        return None
+    raw = err.headers.get("Retry-After")
+    if not raw:
+        return None
+    raw = raw.strip()
+    try:
+        return min(120.0, max(0.0, float(raw)))
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return min(120.0, max(0.0, delta))
+    except (TypeError, ValueError):
+        return None
+
+
+class _AdaptivePacer:
+    """AIMD inter-request pacer for rate-limited TTS APIs.
+
+    starts at 0s (zero overhead when no 429s occur). on HTTP 429, increases the
+    minimum interval between requests multiplicatively (or to Retry-After if
+    larger); after `recovery_streak` consecutive clean requests, gently probes
+    faster to stay near the API's RPM ceiling without thrashing.
+    """
+
+    def __init__(
+        self,
+        initial_interval: float = 1.0,
+        backoff_factor: float = 1.5,
+        max_interval: float = 30.0,
+        recovery_streak: int = 5,
+    ) -> None:
+        self.initial_interval = initial_interval
+        self.backoff_factor = backoff_factor
+        self.max_interval = max_interval
+        self.recovery_streak = recovery_streak
+        self.interval: float = 0.0
+        self.last_request: float = 0.0
+        self.clean_streak: int = 0
+
+    def reset(self) -> None:
+        self.interval = 0.0
+        self.last_request = 0.0
+        self.clean_streak = 0
+
+    def wait(self) -> None:
+        if self.interval > 0.0 and self.last_request > 0.0:
+            remaining = (self.last_request + self.interval) - time.monotonic()
+            if remaining > 0.0:
+                time.sleep(remaining)
+        self.last_request = time.monotonic()
+
+    def on_rate_limit(self, retry_after: float | None = None) -> None:
+        self.clean_streak = 0
+        floor = retry_after or 0.0
+        if self.interval <= 0.0:
+            self.interval = min(self.max_interval, max(self.initial_interval, floor))
+        else:
+            self.interval = min(
+                self.max_interval, max(self.interval * self.backoff_factor, floor)
+            )
+
+    def on_success(self) -> None:
+        if self.interval <= 0.0:
+            return
+        self.clean_streak += 1
+        if self.clean_streak >= self.recovery_streak:
+            self.interval = max(0.0, self.interval * 0.85 - 0.1)
+            self.clean_streak = 0
+
+
+_pacer = _AdaptivePacer()
+
+
 def _retryable(err: Exception) -> bool:
     """true for a failure another attempt might get past."""
     if isinstance(err, urllib.error.HTTPError):
@@ -204,20 +287,37 @@ def _retryable(err: Exception) -> bool:
 def _request(
     attempt: Callable[[], T], retryable: Callable[[Exception], bool] = _retryable
 ) -> T:
-    """run a request with backoff, surfacing http errors with their body.
+    """run a request with adaptive pacing and backoff, surfacing http errors.
 
     the body is read only once the retries are spent: HTTPError.read() drains
     the response, and the status alone decides whether to send again.
     """
+    _pacer.wait()
+    saw_rate_limit = False
+
+    def _delay_for(err: Exception, default_delay: float) -> float:
+        nonlocal saw_rate_limit
+        if isinstance(err, urllib.error.HTTPError) and err.code == 429:
+            saw_rate_limit = True
+            ra = _retry_after_seconds(err)
+            _pacer.on_rate_limit(ra)
+            return max(default_delay, ra or 0.0)
+        return default_delay
+
     try:
-        return retry_with_backoff(
+        result = retry_with_backoff(
             attempt,
             TTS_MAX_RETRIES,
             TTS_RETRY_DELAY,
             retryable=retryable,
             report=tqdm.write,
             label="tts error",
+            delay_for=_delay_for,
         )
+        if not saw_rate_limit:
+            _pacer.on_success()
+        _pacer.last_request = time.monotonic()
+        return result
     except urllib.error.HTTPError as e:
         error_body = e.read().decode(errors="replace")
         raise RuntimeError(f"http {e.code}: {error_body}") from e

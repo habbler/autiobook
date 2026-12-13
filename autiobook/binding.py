@@ -10,6 +10,7 @@ sources may already decide a voice:
     preset voices, since a google project holds GEMINI_VOICE_QUOTA at most.
 """
 
+import re
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -31,6 +32,28 @@ from .utils import prompt_choice
 
 # where a standalone book keeps designed voices' preview clips
 DESIGNED_DIR = "designed"
+
+# google's voice design api blocks minor age labels ("child", "teenager", etc.)
+# under its safety policy; map them to adult-compatible vocal descriptors with
+# a similar lighter/youthful voice profile.
+_MINOR_AGE_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\b(?:young\s+)?child\b", re.IGNORECASE),
+        "youthful young adult, light bright voice",
+    ),
+    (
+        re.compile(r"\b(?:teenager|teenage|teen|adolescent)\b", re.IGNORECASE),
+        "young adult, youthful voice",
+    ),
+)
+
+
+def sanitize_design_prompt(prompt: str) -> str:
+    """rewrite minor age terms that gemini voice design blocks by safety policy."""
+    out = prompt
+    for pattern, repl in _MINOR_AGE_REWRITES:
+        out = pattern.sub(repl, out)
+    return out
 
 
 def _save_sample(
@@ -67,8 +90,9 @@ def _design(
 ) -> VoiceBinding:
     """create one stored voice and the binding that records how."""
     label = series.path.stem if series is not None else workdir.name
+    safe_prompt = sanitize_design_prompt(prompt)
     voice_id, sample = engine.create_designed_voice(
-        prompt,
+        safe_prompt,
         f"{label}: {char.name}",
         gender=gender,
         language_code=language_code,
@@ -78,7 +102,7 @@ def _design(
         voice_id=voice_id,
         kind=BINDING_DESIGNED,
         model=engine.config.model,
-        design_prompt=prompt,
+        design_prompt=safe_prompt,
         sample=_save_sample(workdir, series, char.name, voice_id, sample),
         created=today,
         last_used=today,
@@ -214,15 +238,24 @@ def design_voices(
         gender, language_code = _design_inputs(series, char)
         if not directed:
             print(f"design: {char.name}...")
-            designed[char.name] = _design(
-                engine,
-                workdir,
-                series,
-                char,
-                char.voice_prompt(),
-                gender=gender,
-                language_code=language_code,
-            )
+            try:
+                designed[char.name] = _design(
+                    engine,
+                    workdir,
+                    series,
+                    char,
+                    char.voice_prompt(),
+                    gender=gender,
+                    language_code=language_code,
+                )
+            except RuntimeError as e:
+                if "safety" in str(e).lower():
+                    print(
+                        f"design: {char.name} prompt blocked by safety policy; "
+                        "falling back to preset voice"
+                    )
+                    continue
+                raise
             if on_design is not None:
                 on_design(char.name, designed[char.name])
             remaining -= 1
