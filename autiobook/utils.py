@@ -579,12 +579,16 @@ def tts_endpoint(args) -> tuple[str, str]:
 
     dialect = getattr(args, "tts_dialect", None) or DEFAULT_TTS_DIALECT
     tts_key = getattr(args, "tts_api_key", None)
-    base = getattr(args, "tts_api_base", None) or getattr(args, "api_base", None) or ""
+    base = getattr(args, "tts_api_base", None) or ""
     if not base:
-        if dialect in (TTS_DIALECT_GEMINI, TTS_DIALECT_AUTO):
+        if dialect == TTS_DIALECT_GEMINI:
             base = GEMINI_API_BASE
         elif dialect == TTS_DIALECT_DEEPINFRA:
             base = DEEPINFRA_API_BASE
+        else:
+            base = getattr(args, "api_base", None) or ""
+            if not base and dialect == TTS_DIALECT_AUTO:
+                base = GEMINI_API_BASE
     resolved = resolve_dialect(dialect, base)
     if not tts_key:
         if resolved == TTS_DIALECT_GEMINI:
